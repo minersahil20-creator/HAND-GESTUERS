@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SAHIL | NEURAL INTERFACE</title>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+
+    <style>
+        :root { --accent: #007aff; --grid: rgba(0, 122, 255, 0.3); }
+        body, html { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; color: white; font-family: 'Courier New', monospace; overflow: hidden; }
+        
+        #webcam-container {
+            position: absolute; bottom: 20px; left: 20px; width: 200px; height: 120px;
+            border-radius: 8px; overflow: hidden; border: 1px solid var(--accent);
+            z-index: 100; transform: scaleX(-1); opacity: 0.6;
+        }
+        #webcam { width: 100%; height: 100%; object-fit: cover; }
+
+        .overlay { position: absolute; top: 20px; width: 100%; text-align: center; z-index: 100; pointer-events: none; }
+        .hud-text { letter-spacing: 5px; color: var(--accent); text-shadow: 0 0 10px var(--accent); }
+        
+        #domainCanvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: radial-gradient(circle, #000814 0%, #000 100%); }
+    </style>
+</head>
+<body>
+
+    <div class="overlay">
+        <h2 class="hud-text">SYSTEM STATUS: <span id="sync">SYNCHRONIZING</span></h2>
+    </div>
+
+    <div id="webcam-container"><video id="webcam"></video></div>
+    <canvas id="domainCanvas"></canvas>
+
+    <script>
+        const videoElement = document.getElementById('webcam');
+        const canvas = document.getElementById('domainCanvas');
+        const ctx = canvas.getContext('2d', { alpha: false });
+        const syncText = document.getElementById('sync');
+
+        let particles = [];
+        let handData = { x: 0, y: 0, vx: 0, vy: 0, prevX: 0, prevY: 0, landmarks: [], active: false };
+        const PARTICLE_COUNT = 250;
+
+        function resize() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+            initParticles();
+        }
+        window.addEventListener('resize', resize);
+
+        class Particle {
+            constructor() {
+                this.reset();
+            }
+            reset() {
+                this.x = Math.random() * canvas.width;
+                this.y = Math.random() * canvas.height;
+                this.vx = (Math.random() - 0.5) * 2;
+                this.vy = (Math.random() - 0.5) * 2;
+                this.size = Math.random() * 2;
+                this.color = Math.random() > 0.5 ? '#007aff' : '#ffffff';
+            }
+            update() {
+                if (handData.active) {
+                    let dx = handData.x - this.x;
+                    let dy = handData.y - this.y;
+                    let dist = Math.sqrt(dx*dx + dy*dy);
+                    
+                    if (dist < 300) {
+                        // Influence direction based on hand velocity
+                        this.vx += handData.vx * 0.05;
+                        this.vy += handData.vy * 0.05;
+                    }
+                }
+
+                this.x += this.vx;
+                this.y += this.vy;
+                this.vx *= 0.99; // Natural slow down
+                this.vy *= 0.99;
+
+                // Screen Wrap
+                if (this.x < 0) this.x = canvas.width;
+                if (this.x > canvas.width) this.x = 0;
+                if (this.y < 0) this.y = canvas.height;
+                if (this.y > canvas.height) this.y = 0;
+            }
+            draw() {
+                ctx.fillStyle = this.color;
+                ctx.fillRect(this.x, this.y, this.size, this.size);
+            }
+        }
+
+        function initParticles() {
+            particles = [];
+            for(let i=0; i<PARTICLE_COUNT; i++) particles.push(new Particle());
+        }
+
+        function drawHandGrid(landmarks) {
+            ctx.strokeStyle = 'rgba(0, 122, 255, 0.5)';
+            ctx.lineWidth = 1;
+            
+            // Draw skeleton lines
+            const connections = [
+                [0,1,2,3,4], [0,5,6,7,8], [5,9,13,17], [0,17,18,19,20],
+                [9,10,11,12], [13,14,15,16]
+            ];
+
+            connections.forEach(path => {
+                ctx.beginPath();
+                path.forEach((idx, i) => {
+                    const pt = landmarks[idx];
+                    const x = (1 - pt.x) * canvas.width;
+                    const y = pt.y * canvas.height;
+                    if (i === 0) ctx.moveTo(x, y);
+                    else ctx.lineTo(x, y);
+                });
+                ctx.stroke();
+            });
+
+            // Draw scanning grid points
+            landmarks.forEach(pt => {
+                const x = (1 - pt.x) * canvas.width;
+                const y = pt.y * canvas.height;
+                ctx.fillStyle = '#007aff';
+                ctx.fillRect(x-2, y-2, 4, 4);
+            });
+        }
+
+        function onResults(results) {
+            ctx.fillStyle = 'rgba(0, 5, 15, 0.3)';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                handData.active = true;
+                syncText.innerText = "LINKED";
+                syncText.style.color = "#4cd964";
+                
+                const landmarks = results.multiHandLandmarks[0];
+                const palm = landmarks[9];
+                
+                // Calculate Velocity
+                const curX = (1 - palm.x) * canvas.width;
+                const curY = palm.y * canvas.height;
+                handData.vx = curX - handData.prevX;
+                handData.vy = curY - handData.prevY;
+                handData.x = curX;
+                handData.y = curY;
+                handData.prevX = curX;
+                handData.prevY = curY;
+
+                drawHandGrid(landmarks);
+            } else {
+                handData.active = false;
+                syncText.innerText = "SCANNING...";
+                syncText.style.color = "#ff3b30";
+            }
+
+            particles.forEach(p => {
+                p.update();
+                p.draw();
+            });
+        }
+
+        resize();
+        const hands = new Hands({ locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}` });
+        hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.7 });
+        hands.onResults(onResults);
+
+        const camera = new Camera(videoElement, {
+            onFrame: async () => { await hands.send({image: videoElement}); },
+            width: 640, height: 480
+        });
+        camera.start();
+    </script>
+</body>
+</html>

@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SAHIL | MATTER MANIPULATION</title>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+
+    <style>
+        body, html { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; overflow: hidden; color: #4cd964; font-family: monospace; }
+        #webcam-container { position: absolute; bottom: 15px; left: 20px; width: 160px; height: 120px; border: 1px solid #4cd964; z-index: 100; overflow: hidden; opacity: 0.7; }
+        #webcam { display: none; }
+        #scannerCanvas { width: 100%; height: 100%; transform: scaleX(-1); }
+        #mainCanvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
+        .hud { position: absolute; top: 15px; left: 20px; z-index: 200; font-size: 10px; pointer-events: none; letter-spacing: 1px; }
+    </style>
+</head>
+<body>
+
+    <div class="hud">SYSTEM_CORE: ACTIVE | PARTICLES: 1000 | <span id="gst">WAITING</span></div>
+
+    <div id="webcam-container">
+        <video id="webcam"></video>
+        <canvas id="scannerCanvas"></canvas>
+    </div>
+
+    <canvas id="mainCanvas"></canvas>
+
+    <script>
+        const videoElement = document.getElementById('webcam');
+        const sCanvas = document.getElementById('scannerCanvas');
+        const sCtx = sCanvas.getContext('2d', {alpha: false});
+        const mCanvas = document.getElementById('mainCanvas');
+        const mCtx = mCanvas.getContext('2d', {alpha: false});
+        const gstText = document.getElementById('gst');
+
+        let particles = [];
+        let hands = [];
+        const COUNT = 1000;
+
+        function resize() {
+            mCanvas.width = window.innerWidth;
+            mCanvas.height = window.innerHeight;
+            sCanvas.width = 160;
+            sCanvas.height = 120;
+            init();
+        }
+
+        class Nanoparticle {
+            constructor(i) {
+                this.i = i;
+                this.x = Math.random() * mCanvas.width;
+                this.y = Math.random() * mCanvas.height;
+                this.vx = 0; this.vy = 0;
+            }
+            update() {
+                let friction = 0.92;
+                
+                
+                let isJoint = false;
+                if (hands.length === 2) {
+                    let dH = Math.hypot(hands[0].x - hands[1].x, hands[0].y - hands[1].y);
+                    if (dH < 150) isJoint = true;
+                }
+
+                hands.forEach((h, hIdx) => {
+                    let dx = h.x - this.x;
+                    let dy = h.y - this.y;
+                    let dist = Math.sqrt(dx*dx + dy*dy);
+
+                    if (h.gesture === 'open') {
+                        if (dist < 300) { this.vx -= dx * 0.1; this.vy -= dy * 0.1; }
+                    } else if (h.gesture === 'cross') {
+                        const angle = (this.i / COUNT) * Math.PI * 2;
+                        const r = (this.i % 2 === 0) ? 180 : 70;
+                        const tx = h.x + Math.cos(angle * 5) * Math.cos(angle) * r;
+                        const ty = h.y + Math.cos(angle * 5) * Math.sin(angle) * r;
+                        this.vx += (tx - this.x) * 0.12;
+                        this.vy += (ty - this.y) * 0.12;
+                    } else if (h.gesture === 'fist' || isJoint) {
+                        
+                        let targetX = isJoint ? (hands[0].x + hands[1].x)/2 : h.x;
+                        let targetY = isJoint ? (hands[0].y + hands[1].y)/2 : h.y;
+                        this.vx += (targetX - this.x) * 0.08;
+                        this.vy += (targetY - this.y) * 0.08;
+                    } else {
+                        
+                        if (dist < 400) { this.vx += dx * 0.01; this.vy += dy * 0.01; }
+                    }
+                });
+
+                this.x += this.vx; this.y += this.vy;
+                this.vx *= friction; this.vy *= friction;
+
+                if (this.x < 0) this.x = mCanvas.width; else if (this.x > mCanvas.width) this.x = 0;
+                if (this.y < 0) this.y = mCanvas.height; else if (this.y > mCanvas.height) this.y = 0;
+            }
+        }
+
+        function init() {
+            particles = [];
+            for(let i=0; i<COUNT; i++) particles.push(new Nanoparticle(i));
+        }
+
+        function onResults(results) {
+            mCtx.fillStyle = '#000';
+            mCtx.fillRect(0, 0, mCanvas.width, mCanvas.height);
+            sCtx.drawImage(videoElement, 0, 0, 160, 120);
+            
+            hands = [];
+            if (results.multiHandLandmarks) {
+                results.multiHandLandmarks.forEach(lm => {
+                    const p = lm[9]; 
+                    const index = lm[8];
+                    const middle = lm[12];
+                    const palm = lm[0];
+                    const thumb = lm[4];
+                    const pinky = lm[20];
+
+                    let gesture = 'none';
+                    if (Math.hypot(index.x-middle.x, index.y-middle.y) < 0.035) gesture = 'cross';
+                    else if (Math.hypot(index.x-palm.x, index.y-palm.y) < 0.18) gesture = 'fist';
+                    else if (Math.hypot(thumb.x-pinky.x, thumb.y-pinky.y) > 0.18) gesture = 'open';
+
+                    hands.push({ x: (1-p.x)*mCanvas.width, y: p.y*mCanvas.height, gesture });
+
+                    
+                    sCtx.strokeStyle = '#4cd964';
+                    sCtx.beginPath();
+                    [0,5,9,13,17,0].forEach((i,idx)=> sCtx[idx===0?'moveTo':'lineTo'](lm[i].x*160, lm[i].y*120));
+                    sCtx.stroke();
+                });
+                gstText.innerText = hands.map(h => h.gesture.toUpperCase()).join(" + ");
+            }
+
+            mCtx.fillStyle = '#fff';
+            particles.forEach(p => {
+                p.update();
+                mCtx.fillRect(p.x, p.y, 1.2, 1.2);
+            });
+        }
+
+        window.addEventListener('resize', resize);
+        resize();
+
+        const handModule = new Hands({locateFile: (f) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}`});
+        handModule.setOptions({maxNumHands: 2, modelComplexity: 0, minDetectionConfidence: 0.6});
+        handModule.onResults(onResults);
+
+        new Camera(videoElement, {
+            onFrame: async () => await handModule.send({image: videoElement}),
+            width: 320, height: 240
+        }).start();
+    </script>
+</body>
+</html>
